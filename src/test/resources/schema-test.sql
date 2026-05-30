@@ -1,0 +1,34 @@
+DROP TABLE IF EXISTS processed_stock_order;
+DROP TABLE IF EXISTS points_record;
+DROP TABLE IF EXISTS product_stock;
+DROP TABLE IF EXISTS orders;
+
+CREATE TABLE orders (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  order_no VARCHAR(32) NOT NULL UNIQUE,
+  product_id INT NOT NULL,
+  quantity INT NOT NULL,
+  user_id INT NOT NULL,
+  status VARCHAR(20) DEFAULT 'PENDING',
+  create_time DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE product_stock (
+  product_id INT PRIMARY KEY,
+  stock INT NOT NULL,
+  version INT DEFAULT 0
+);
+
+CREATE TABLE points_record (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  order_no VARCHAR(32) NOT NULL UNIQUE,
+  user_id INT NOT NULL,
+  points INT NOT NULL,
+  create_time DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE processed_stock_order (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  order_no VARCHAR(32) NOT NULL UNIQUE,
+  create_time DATETIME DEFAULT CURRENT_TIMESTAMP
+);
