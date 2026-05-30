@@ -1,112 +1,165 @@
-# OrderAsyncKafkaDemo
+# StockManagementDemo
 
-## 作业要求摘要
+基于 Spring Boot 3.3.5 + MyBatis 注解方式实现的商品库存管理系统，覆盖“联表查询与动态 SQL”作业要求。
 
-本作业要求实现一个基于 Spring Boot + Kafka 的电商订单异步处理系统。用户调用下单接口后，订单服务先保存订单，再发送 `OrderEvent` 到 Kafka 主题 `order-events`；库存消费者和积分消费者分别用独立消费者组消费同一条消息，完成库存扣减和积分赠送。
+## 数据库表结构
 
-必须包含的内容：
+数据库：`stock_db`
 
-1. Maven 项目，JDK 17，YAML 配置。
-2. 依赖：Spring Web、Spring Kafka、MyBatis、MySQL Driver、Lombok 可选。
-3. MySQL 初始化脚本 `schema.sql`，包含 `orders`、`product_stock`、`points_record`，并补充库存幂等表 `processed_stock_order`。
-4. `POST /orders` 接口，保存订单、发送 Kafka 消息、发送成功后更新订单状态。
-5. `StockConsumer` 监听 `order-events`，扣减库存，库存不足时记录日志并停止处理，重复订单不能重复扣库存。
-6. `PointsConsumer` 使用独立消费者组 `points-group`，手动提交 offset，积分记录按 `order_no` 唯一约束保证幂等。
-7. Kafka 使用 JSON 序列化/反序列化，消费者关闭自动提交，并配置可信包。
-8. 创建 `application-dev.yaml`、`application-prod.yaml`，主配置激活 `dev`。
-9. 消费者并发为 2，关键流程打印日志。
-10. 至少完成一个扩展挑战。本项目实现“顺序消费与分区策略”：生产者使用 `ProductIdPartitioner`，同一 `productId` 进入同一分区。
-11. 单元测试使用 `@SpringBootTest` 和 `@EmbeddedKafka` 验证正常下单、库存不足、幂等消费。
+- `category`：商品分类表，字段为 `id`、`name`、`description`。
+- `product`：商品表，字段为 `id`、`name`、`stock`、`category_id`，通过 `category_id` 关联 `category.id`。
+- `outbound_record`：出库记录表，字段为 `id`、`product_id`、`quantity`、`out_time`、`operator`，通过 `product_id` 关联 `product.id`。
 
-## 技术栈
+初始化脚本位于 `src/main/resources/schema.sql`，包含分类、商品和出库记录初始数据。
 
-- JDK 17
-- Spring Boot 3.3.5
-- Spring Web
-- Spring Kafka
-- MyBatis Spring Boot Starter
-- MySQL 8
-- H2 + Embedded Kafka，用于集成测试
+## 核心接口
 
-## Kafka 主题
+- `GET /products/{id}/detail`：查询商品详情、分类信息、出库记录列表。
+- `GET /products/search?name=可&minStock=60&maxStock=100&categoryId=1`：动态多条件查询商品。
+- `POST /outbound`：出库操作。
 
-- 主题名称：`order-events`
-- 建议分区数：2
-- 创建命令：
-
-```bash
-kafka-topics.bat --create --topic order-events --bootstrap-server localhost:9092 --partitions 2 --replication-factor 1
+```json
+{
+  "productId": 1,
+  "quantity": 5,
+  "operator": "张三"
+}
 ```
 
-生产端使用订单商品 ID 作为消息 key，并配置 `ProductIdPartitioner`。因此相同 `productId` 的订单会进入同一分区，Kafka 可以保证同一分区内的消费顺序。
+- `GET /reports/outbound-statistics`：扩展挑战 A，多表动态 SQL 联查统计出库数量、次数和最后出库时间。
 
-## 消费者组
+## 联表查询实现
 
-- `stock-group`：库存扣减消费者组，负责从 `product_stock` 扣减库存，并使用 `processed_stock_order.order_no` 唯一约束保证库存幂等。
-- `points-group`：积分赠送消费者组，负责向 `points_record` 插入积分明细，使用 `points_record.order_no` 唯一约束保证积分幂等，并在业务成功后手动提交 offset。
+商品与分类是一对一关系，使用 `@Results` + `@One`：
 
-## 核心代码说明
-
-- `OrderController`：提供 `POST /orders` 接口。
-- `OrderService`：生成订单号，保存 `orders`，发送 `OrderEvent`，发送成功后把订单状态改为 `PROCESSED`。
-- `StockConsumer`：消费订单事件并调用 `StockService` 扣减库存。扣减成功后订单状态为 `STOCK_DEDUCTED`；库存不足时订单状态为 `STOCK_FAILED`。
-- `PointsConsumer`：只有当订单状态为 `STOCK_DEDUCTED` 时才赠送积分；如果状态还是 `PROCESSED`，会抛出异常交给 Kafka 错误处理器重试。
-- `KafkaConsumerConfig`：设置手动确认和错误重试，失败后最多处理 3 次，每次间隔 2 秒，仍失败则记录日志并丢弃。
-- `ProductIdPartitioner`：扩展挑战实现，同一商品 ID 的消息进入同一分区。
-
-## 本地运行步骤
-
-1. 启动 MySQL，执行 `src/main/resources/schema.sql`。
-2. 修改 `src/main/resources/application.yaml` 中的数据库账号密码。
-3. 启动 ZooKeeper 和 Kafka。
-4. 创建 Kafka 主题 `order-events`。
-5. 启动项目：
-
-```bash
-mvn spring-boot:run
+```java
+@Result(property = "category", column = "category_id",
+        one = @One(select = "com.example.demo.mapper.CategoryMapper.findById"))
 ```
 
-6. 调用接口：
+商品与出库记录是一对多关系，使用 `@Results` + `@Many`：
 
-```bash
-curl -X POST http://localhost:8080/orders ^
-  -H "Content-Type: application/json" ^
-  -d "{\"productId\":1,\"quantity\":2,\"userId\":100}"
+```java
+@Result(property = "outboundRecords", column = "id",
+        many = @Many(select = "com.example.demo.mapper.OutboundRecordMapper.findByProductId"))
 ```
 
-7. 查看日志，确认生产者发送、库存消费者扣减、积分消费者赠送积分。
-8. 查询数据库：
+完整实现见：
 
-```sql
-SELECT * FROM orders;
-SELECT * FROM product_stock;
-SELECT * FROM points_record;
-SELECT * FROM processed_stock_order;
+- `src/main/java/com/example/demo/mapper/ProductMapper.java`
+- `src/main/java/com/example/demo/mapper/OutboundRecordMapper.java`
+
+## 动态 SQL
+
+`ProductMapper.searchProducts` 使用 `<script>`、`<where>`、`<if>` 实现商品名称、库存范围、分类 ID 的组合查询：
+
+```java
+@Select("""
+        <script>
+        SELECT id, name, stock, category_id
+        FROM product
+        <where>
+            <if test="name != null and name != ''">
+                AND name LIKE CONCAT('%', #{name}, '%')
+            </if>
+            <if test="minStock != null">
+                AND stock &gt;= #{minStock}
+            </if>
+            <if test="maxStock != null">
+                AND stock &lt;= #{maxStock}
+            </if>
+            <if test="categoryId != null">
+                AND category_id = #{categoryId}
+            </if>
+        </where>
+        ORDER BY id
+        </script>
+        """)
 ```
 
-## 单元测试
+测试覆盖的条件组合：
 
-测试类：`src/test/java/com/example/demo/OrderFlowIntegrationTest.java`
+- `name = "可"`：按商品名称模糊查询。
+- `minStock = 60, maxStock = 100, categoryId = 1`：库存范围 + 分类。
+- `maxStock = 60, categoryId = 2`：库存上限 + 分类。
 
-测试覆盖：
+`OutboundRecordMapper.findRecordsByTimeRange` 也使用动态 SQL 支持时间区间和商品 ID 组合查询。
 
-- 正常下单 -> 库存扣减 -> 积分增加
-- 库存不足 -> 库存不扣减 -> 积分不增加
-- 幂等性 -> 重复发送同一订单消息只生效一次
+## 事务回滚验证
 
-运行命令：
+`OutboundService.outboundProduct` 使用 `@Transactional`：
+
+1. 查询商品并检查库存。
+2. 调用 `productMapper.updateStock` 扣减库存。
+3. 调用 `outboundRecordMapper.insert` 写入出库记录。
+
+测试 `outboundProductRollsBackStockWhenRecordInsertFails` 使用超长 `operator` 触发出库记录插入失败，验证库存仍保持 100，出库记录数量仍为 2。
+
+## 多环境配置与 Druid
+
+主配置 `application.yaml` 激活 `dev`：
+
+```yaml
+spring:
+  profiles:
+    active: dev
+```
+
+开发和生产环境分别位于：
+
+- `src/main/resources/application-dev.yaml`
+- `src/main/resources/application-prod.yaml`
+
+项目使用 Druid 替换默认 HikariCP，配置类为 `DruidConfig`：
+
+```java
+@Bean(initMethod = "init", destroyMethod = "close")
+@ConfigurationProperties(prefix = "spring.datasource.druid")
+public DataSource dataSource() {
+    return new DruidDataSource();
+}
+```
+
+MyBatis SQL 日志已在 `application.yaml` 中开启：
+
+```yaml
+logging:
+  level:
+    com.example.demo.mapper: DEBUG
+    org.mybatis: DEBUG
+```
+
+## 扩展挑战 A
+
+已实现 `GET /reports/outbound-statistics`，支持按分类名称、商品名称、出库时间范围、操作人模糊查询，使用 `product`、`category`、`outbound_record` 三表 JOIN 和动态 SQL 聚合返回：
+
+```json
+{
+  "productName": "可乐",
+  "totalOutQuantity": 15,
+  "outCount": 2,
+  "lastOutTime": "2025-04-02T11:30:00"
+}
+```
+
+实现位置：`src/main/java/com/example/demo/mapper/OutboundReportMapper.java`。
+
+## 测试
+
+运行：
 
 ```bash
 mvn test
 ```
 
-测试使用嵌入式 Kafka 和 H2 内存数据库，不需要本机启动 MySQL 或 Kafka。
+测试类：`src/test/java/com/example/demo/StockManagementIntegrationTest.java`
 
-## 扩展挑战实现说明
+覆盖内容：
 
-本项目实现“顺序消费与分区策略”：
-
-- 生产者发送消息时使用 `productId` 作为 key。
-- Kafka 生产者配置 `partitioner.class=com.example.demo.kafka.ProductIdPartitioner`。
-- 分区器根据 `productId` 计算分区，保证同一商品的订单进入同一分区。
-- Kafka 天然保证同一分区内消息顺序，因此同一商品的库存扣减会按发送顺序执行。
+- Druid 数据源生效。
+- `searchProducts` 至少 3 种动态查询组合。
+- `findProductWithCategoryById` 成功加载分类对象。
+- `findProductWithOutboundRecords` 成功加载出库记录列表。
+- `findRecordsByTimeRange` 动态时间段查询。
+- 出库业务异常时事务回滚。
+- 扩展挑战 A 的多表动态统计查询。

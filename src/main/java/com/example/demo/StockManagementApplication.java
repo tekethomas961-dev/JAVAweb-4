@@ -6,9 +6,9 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 
 @MapperScan("com.example.demo.mapper")
 @SpringBootApplication
-public class OrderAsyncKafkaDemoApplication {
+public class StockManagementApplication {
 
     public static void main(String[] args) {
-        SpringApplication.run(OrderAsyncKafkaDemoApplication.class, args);
+        SpringApplication.run(StockManagementApplication.class, args);
     }
 }
